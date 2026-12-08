@@ -44,22 +44,22 @@ fun SqmNoRootScreen() {
     val prefs = remember { context.getSharedPreferences("sqm_prefs", Context.MODE_PRIVATE) }
     val dashboard by SqmVpnService.dashboard.collectAsState()
 
-    var downKbps by remember { mutableStateOf(prefs.getString("down_kbps", "150000") ?: "150000") }
-    var upKbps by remember { mutableStateOf(prefs.getString("up_kbps", "150000") ?: "150000") }
+    var downKbps by remember { mutableStateOf(prefs.getString("down_kbps", "185000") ?: "185000") }
+    var upKbps by remember { mutableStateOf(prefs.getString("up_kbps", "185000") ?: "185000") }
     var overhead by remember { mutableStateOf(prefs.getString("overhead", "0") ?: "0") }
-    var targetMs by remember { mutableStateOf(prefs.getString("target_ms", "3") ?: "3") }
-    var intervalMs by remember { mutableStateOf(prefs.getString("interval_ms", "50") ?: "50") }
+    var targetMs by remember { mutableStateOf(prefs.getString("target_ms", "5") ?: "5") }
+    var intervalMs by remember { mutableStateOf(prefs.getString("interval_ms", "100") ?: "100") }
     var selectedMode by remember {
         val saved = prefs.getString("mode", ShaperMode.FQ_CODEL.name) ?: ShaperMode.FQ_CODEL.name
         mutableStateOf(runCatching { ShaperMode.valueOf(saved) }.getOrDefault(ShaperMode.FQ_CODEL))
     }
 
     fun saveAndLaunchService() {
-        val d = downKbps.toIntOrNull() ?: 150000
-        val u = upKbps.toIntOrNull() ?: 150000
+        val d = downKbps.toIntOrNull() ?: 185000
+        val u = upKbps.toIntOrNull() ?: 185000
         val oh = overhead.toIntOrNull() ?: 0
-        val tgt = targetMs.toIntOrNull() ?: 3
-        val intv = intervalMs.toIntOrNull() ?: 50
+        val tgt = targetMs.toIntOrNull() ?: 5
+        val intv = intervalMs.toIntOrNull() ?: 100
 
         prefs.edit()
             .putString("down_kbps", d.toString())
@@ -113,9 +113,9 @@ fun SqmNoRootScreen() {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Android SQM / AQM (No Root v1.2)", style = MaterialTheme.typography.headlineSmall)
+        Text("Android SQM / AQM (No Root v1.3)", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Low-latency edition: 8-pkt TCP backpressure, 2-pkt burst limit, nanosecond pacing & saved presets.",
+            "High-speed 200 Mbps edition: 64 KB scaled burst, batch NIO reads, 256 KB sockets & saved presets.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
