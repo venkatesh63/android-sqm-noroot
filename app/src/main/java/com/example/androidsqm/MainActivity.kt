@@ -1,0 +1,220 @@
+package com.example.androidsqm
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    SqmNoRootScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SqmNoRootScreen() {
+    val context = LocalContext.current
+    val dashboard by SqmVpnService.dashboard.collectAsState()
+
+    var downKbps by remember { mutableStateOf("50000") }
+    var upKbps by remember { mutableStateOf("20000") }
+    var overhead by remember { mutableStateOf("44") }
+    var targetMs by remember { mutableStateOf("5") }
+    var intervalMs by remember { mutableStateOf("100") }
+    var selectedMode by remember { mutableStateOf(ShaperMode.CAKE_STYLE) }
+
+    fun launchService() {
+        val intent = Intent(context, SqmVpnService::class.java).apply {
+            action = SqmVpnService.ACTION_START
+            putExtra(SqmVpnService.EXTRA_DOWN_KBPS, downKbps.toIntOrNull() ?: 50000)
+            putExtra(SqmVpnService.EXTRA_UP_KBPS, upKbps.toIntOrNull() ?: 20000)
+            putExtra(SqmVpnService.EXTRA_OVERHEAD, overhead.toIntOrNull() ?: 44)
+            putExtra(SqmVpnService.EXTRA_TARGET_MS, targetMs.toIntOrNull() ?: 5)
+            putExtra(SqmVpnService.EXTRA_INTERVAL_MS, intervalMs.toIntOrNull() ?: 100)
+            putExtra(SqmVpnService.EXTRA_MODE, selectedMode.name)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            launchService()
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val prep = VpnService.prepare(context)
+        if (prep != null) {
+            vpnPermissionLauncher.launch(prep)
+        } else {
+            launchService()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Android SQM / AQM (No Root)", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Uses local VpnService + userspace FQ-CoDel / CAKE-style flow isolation and token-bucket shaping.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Bandwidth Inputs (Set to 85-90% of measured speed)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = downKbps,
+                onValueChange = { downKbps = it.filter(Char::isDigit) },
+                label = { Text("Download (kbps)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !dashboard.isRunning,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = upKbps,
+                onValueChange = { upKbps = it.filter(Char::isDigit) },
+                label = { Text("Upload (kbps)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !dashboard.isRunning,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Scheduler Mode
+        Text("Queue Discipline Mode", style = MaterialTheme.typography.labelLarge)
+        ShaperMode.entries.forEach { mode ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(
+                    selected = selectedMode == mode,
+                    onClick = { if (!dashboard.isRunning) selectedMode = mode },
+                    enabled = !dashboard.isRunning
+                )
+                Text(mode.label, modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+
+        // Link Layer & CoDel Tuning
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = overhead,
+                onValueChange = { overhead = it.filter(Char::isDigit) },
+                label = { Text("Overhead (B)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !dashboard.isRunning,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = targetMs,
+                onValueChange = { targetMs = it.filter(Char::isDigit) },
+                label = { Text("Target (ms)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !dashboard.isRunning,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = intervalMs,
+                onValueChange = { intervalMs = it.filter(Char::isDigit) },
+                label = { Text("Interval (ms)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !dashboard.isRunning,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Start / Stop Buttons
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                modifier = Modifier.weight(1f),
+                enabled = !dashboard.isRunning,
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        val prep = VpnService.prepare(context)
+                        if (prep != null) vpnPermissionLauncher.launch(prep) else launchService()
+                    }
+                }
+            ) { Text("Start SQM") }
+
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                enabled = dashboard.isRunning,
+                onClick = {
+                    val intent = Intent(context, SqmVpnService::class.java).apply {
+                        action = SqmVpnService.ACTION_STOP
+                    }
+                    context.startService(intent)
+                }
+            ) { Text("Stop") }
+        }
+
+        Text(dashboard.statusMessage, color = MaterialTheme.colorScheme.primary)
+
+        // Live Telemetry Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Live Userspace AQM Stats", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = buildString {
+                        val d = dashboard.downloadStats
+                        val u = dashboard.uploadStats
+                        appendLine("DOWNLOAD (Ingress Shaper)")
+                        appendLine("  Rate: ${d.currentKbps} kbps | Flows: ${d.activeFlows}")
+                        appendLine("  Pkts: ${d.packetsForwarded} | CoDel Drops: ${d.codelDrops} | Tail: ${d.tailDrops}")
+                        appendLine("  Avg Queue Delay: ${"%.2f".format(d.avgSojournMs)} ms")
+                        appendLine()
+                        appendLine("UPLOAD (Egress Shaper)")
+                        appendLine("  Rate: ${u.currentKbps} kbps | Flows: ${u.activeFlows}")
+                        appendLine("  Pkts: ${u.packetsForwarded} | CoDel Drops: ${u.codelDrops} | Tail: ${u.tailDrops}")
+                        append("  Avg Queue Delay: ${"%.2f".format(u.avgSojournMs)} ms")
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
