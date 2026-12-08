@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.androidsqm.noroot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1-noroot"
+        versionCode = 3
+        versionName = "1.2-noroot"
     }
 
     buildTypes {

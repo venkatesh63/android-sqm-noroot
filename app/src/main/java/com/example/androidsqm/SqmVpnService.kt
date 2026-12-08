@@ -22,6 +22,7 @@ import java.nio.channels.SocketChannel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
 
 data class VpnDashboardState(
     val isRunning: Boolean = false,
@@ -45,6 +46,7 @@ class SqmVpnService : VpnService() {
 
         private const val CHANNEL_ID = "sqm_vpn_channel"
         private const val NOTIF_ID = 1001
+        private const val MAX_TCP_FLOW_QUEUE = 8
 
         private val _dashboard = MutableStateFlow(VpnDashboardState())
         val dashboard: StateFlow<VpnDashboardState> = _dashboard
@@ -100,14 +102,14 @@ class SqmVpnService : VpnService() {
             }
             ACTION_START -> {
                 val cfg = SqmNoRootConfig(
-                    downloadKbps = intent.getIntExtra(EXTRA_DOWN_KBPS, 170000),
-                    uploadKbps = intent.getIntExtra(EXTRA_UP_KBPS, 170000),
-                    overheadBytes = intent.getIntExtra(EXTRA_OVERHEAD, 44),
-                    targetMs = intent.getIntExtra(EXTRA_TARGET_MS, 5),
-                    intervalMs = intent.getIntExtra(EXTRA_INTERVAL_MS, 100),
+                    downloadKbps = intent.getIntExtra(EXTRA_DOWN_KBPS, 150000),
+                    uploadKbps = intent.getIntExtra(EXTRA_UP_KBPS, 150000),
+                    overheadBytes = intent.getIntExtra(EXTRA_OVERHEAD, 0),
+                    targetMs = intent.getIntExtra(EXTRA_TARGET_MS, 3),
+                    intervalMs = intent.getIntExtra(EXTRA_INTERVAL_MS, 50),
                     mode = runCatching {
-                        ShaperMode.valueOf(intent.getStringExtra(EXTRA_MODE) ?: ShaperMode.CAKE_STYLE.name)
-                    }.getOrDefault(ShaperMode.CAKE_STYLE)
+                        ShaperMode.valueOf(intent.getStringExtra(EXTRA_MODE) ?: ShaperMode.FQ_CODEL.name)
+                    }.getOrDefault(ShaperMode.FQ_CODEL)
                 )
                 startVpn(cfg)
             }
@@ -136,7 +138,7 @@ class SqmVpnService : VpnService() {
 
         try {
             val builder = Builder()
-                .setSession("Android SQM (No-Root)")
+                .setSession("Android SQM (No-Root v1.2)")
                 .setMtu(1500)
                 .addAddress("10.10.0.2", 32)
                 .addRoute("0.0.0.0", 0)
@@ -255,7 +257,6 @@ class SqmVpnService : VpnService() {
             s
         }
         session.lastActiveMs = System.currentTimeMillis()
-        // UDP is stateless -> CoDel droppable = true
         uploadShaper.enqueue(key.hashCode(), UploadAction.SendUdp(session, payload), ip.totalLength, droppable = true)
     }
 
@@ -330,19 +331,22 @@ class SqmVpnService : VpnService() {
         }
 
         if (payloadLen > 0 && session.connected) {
-            // Ignore duplicate/retransmitted segments already ACKed
             val diff = ((seqNum - session.clientNextSeq) and 0xFFFFFFFFL)
             if (diff == 0L) {
                 val payload = pkt.copyOfRange(payloadOffset, payloadOffset + payloadLen)
                 session.clientNextSeq = (seqNum + payloadLen) and 0xFFFFFFFFL
-                // Proxied TCP -> droppable = false (shaped via DRR + token bucket)
                 uploadShaper.enqueue(key.hashCode(), UploadAction.SendTcp(session, payload), ip.totalLength, droppable = false)
             }
+
+            // Dynamic TCP receive window backpressure on upload queue
+            val queued = uploadShaper.flowQueueSize(key.hashCode())
+            val advWindow = if (queued >= MAX_TCP_FLOW_QUEUE) 4096 else 65535
 
             val ackPkt = PacketUtils.buildTcpPacket(
                 key.dstIp, key.dstPort, key.srcIp, key.srcPort,
                 session.mySeq, session.clientNextSeq,
-                PacketUtils.TCP_ACK
+                PacketUtils.TCP_ACK,
+                windowSize = advWindow
             )
             writeToTun(ackPkt)
         }
@@ -373,13 +377,12 @@ class SqmVpnService : VpnService() {
         while (running.get()) {
             val sel = selector ?: break
             try {
-                // Drain pending channel registrations on the selector thread (thread-safe!)
                 while (true) {
                     val task = pendingSelectorTasks.poll() ?: break
                     runCatching { task.run() }
                 }
 
-                sel.select(15)
+                sel.select(5)
                 val iter = sel.selectedKeys().iterator()
                 while (iter.hasNext()) {
                     val selKey = iter.next()
@@ -421,8 +424,8 @@ class SqmVpnService : VpnService() {
                                     closeTcpSession(attachment.key)
                                 }
                             } else if (selKey.isReadable) {
-                                // Apply backpressure if this TCP flow already has 32+ queued packets
-                                if (downloadShaper.flowQueueSize(attachment.key.hashCode()) >= 32) {
+                                // Tight 8-packet backpressure cap per TCP flow
+                                if (downloadShaper.flowQueueSize(attachment.key.hashCode()) >= MAX_TCP_FLOW_QUEUE) {
                                     continue
                                 }
                                 readBuf.clear()
@@ -441,7 +444,6 @@ class SqmVpnService : VpnService() {
                                         payloadLen = n
                                     )
                                     attachment.mySeq = (attachment.mySeq + n) and 0xFFFFFFFFL
-                                    // Proxied TCP -> droppable = false
                                     downloadShaper.enqueue(attachment.key.hashCode(), resp, resp.size, droppable = false)
                                 } else if (n < 0) {
                                     val fin = PacketUtils.buildTcpPacket(
@@ -495,14 +497,14 @@ class SqmVpnService : VpnService() {
                             val written = action.session.channel.write(buf)
                             if (written == 0) {
                                 retries++
-                                Thread.sleep(1)
+                                LockSupport.parkNanos(200_000L)
                             }
                         }
                     }
                 }
             } else {
-                val waitMs = uploadShaper.nextWaitMs()
-                if (waitMs > 0) runCatching { Thread.sleep(waitMs) }
+                val waitNs = uploadShaper.nextWaitNs()
+                if (waitNs > 0L) LockSupport.parkNanos(waitNs)
             }
         }
     }
@@ -513,8 +515,8 @@ class SqmVpnService : VpnService() {
             if (pkt != null) {
                 writeToTun(pkt)
             } else {
-                val waitMs = downloadShaper.nextWaitMs()
-                if (waitMs > 0) runCatching { Thread.sleep(waitMs) }
+                val waitNs = downloadShaper.nextWaitNs()
+                if (waitNs > 0L) LockSupport.parkNanos(waitNs)
             }
         }
     }
@@ -548,7 +550,7 @@ class SqmVpnService : VpnService() {
             mgr.createNotificationChannel(channel)
         }
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Android SQM Active (No Root)")
+            .setContentTitle("Android SQM Active (No Root v1.2)")
             .setContentText("Shaping ${cfg.downloadKbps} kbps down / ${cfg.uploadKbps} kbps up")
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)

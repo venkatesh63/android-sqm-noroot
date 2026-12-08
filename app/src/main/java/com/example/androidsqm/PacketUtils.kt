@@ -115,8 +115,8 @@ object PacketUtils {
         writeU16(pkt, 38, 0)
 
         if (mssOption != null) {
-            pkt[40] = 0x02 // Kind: MSS
-            pkt[41] = 0x04 // Length: 4
+            pkt[40] = 0x02
+            pkt[41] = 0x04
             writeU16(pkt, 42, mssOption)
         }
 

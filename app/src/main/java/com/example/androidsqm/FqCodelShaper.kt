@@ -4,17 +4,17 @@ import java.util.ArrayDeque
 import kotlin.math.sqrt
 
 enum class ShaperMode(val label: String) {
-    CAKE_STYLE("CAKE-style (Flow Isolate + Overhead)"),
-    FQ_CODEL("FQ-CoDel (DRR + CoDel AQM)")
+    FQ_CODEL("FQ-CoDel (DRR + CoDel AQM)"),
+    CAKE_STYLE("CAKE-style (Flow Isolate + Overhead)")
 }
 
 data class SqmNoRootConfig(
-    val downloadKbps: Int = 170000,
-    val uploadKbps: Int = 170000,
-    val overheadBytes: Int = 44,
-    val targetMs: Int = 5,
-    val intervalMs: Int = 100,
-    val mode: ShaperMode = ShaperMode.CAKE_STYLE
+    val downloadKbps: Int = 150000,
+    val uploadKbps: Int = 150000,
+    val overheadBytes: Int = 0,
+    val targetMs: Int = 3,
+    val intervalMs: Int = 50,
+    val mode: ShaperMode = ShaperMode.FQ_CODEL
 )
 
 data class ShaperStats(
@@ -27,18 +27,18 @@ data class ShaperStats(
 )
 
 /**
- * Userspace FQ-CoDel / CAKE-style scheduler:
+ * Low-latency userspace FQ-CoDel / CAKE-style scheduler (v1.2):
  * - 5-tuple flow isolation with Deficit Round Robin (DRR) & sparse-flow priority
- * - Token Bucket rate limiter with link-layer overhead accounting
- * - CoDel AQM drops on droppable (UDP) packets; lossless pacing for proxied TCP
- *   so TCP streams never stall from un-retransmitted local drops.
+ * - Tight 2-packet (~3 KB) token-bucket burst to eliminate micro-burst ping spikes
+ * - Nanosecond wait calculation for LockSupport.parkNanos() pacing
+ * - CoDel AQM drops on droppable (UDP) packets; lossless backpressure pacing for TCP
  */
 class FqCodelShaper<T>(
     private val bandwidthKbps: Int,
     private val overheadBytes: Int,
-    targetMs: Int = 5,
-    intervalMs: Int = 100,
-    private val maxTotalPackets: Int = 2048
+    targetMs: Int = 3,
+    intervalMs: Int = 50,
+    private val maxTotalPackets: Int = 1024
 ) {
     private val targetNs: Long = targetMs * 1_000_000L
     private val intervalNs: Long = intervalMs * 1_000_000L
@@ -69,9 +69,9 @@ class FqCodelShaper<T>(
 
     private var totalQueuedPackets = 0
 
-    // Token bucket
+    // Tight 2-packet burst (~3 KB) for A+ bufferbloat control
     private val bytesPerNs: Double = (bandwidthKbps.coerceAtLeast(64) * 1000.0 / 8.0) / 1_000_000_000.0
-    private val maxBurstBytes: Double = (quantum * 8).toDouble()
+    private val maxBurstBytes: Double = (quantum * 2).toDouble()
     private var tokensBytes: Double = maxBurstBytes
     private var lastRefillNs: Long = System.nanoTime()
 
@@ -163,14 +163,14 @@ class FqCodelShaper<T>(
     }
 
     @Synchronized
-    fun nextWaitMs(): Long {
-        if (totalQueuedPackets == 0) return 2L
+    fun nextWaitNs(): Long {
+        if (totalQueuedPackets == 0) return 500_000L // 0.5 ms idle park
         val now = System.nanoTime()
         refillTokens(now)
         if (tokensBytes >= 0.0) return 0L
         val neededBytes = -tokensBytes
         val waitNs = (neededBytes / bytesPerNs).toLong()
-        return (waitNs / 1_000_000L).coerceIn(1L, 10L)
+        return waitNs.coerceIn(50_000L, 5_000_000L) // 0.05 ms - 5 ms
     }
 
     private fun refillTokens(now: Long) {
@@ -199,7 +199,6 @@ class FqCodelShaper<T>(
         var pkt = fq.packets.pollFirst() ?: return null
         totalQueuedPackets--
 
-        // Only drop stateless/droppable packets (UDP); proxied TCP uses backpressure instead
         if (!pkt.droppable) {
             return pkt
         }

@@ -2,6 +2,7 @@ package com.example.androidsqm
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -40,23 +41,42 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SqmNoRootScreen() {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("sqm_prefs", Context.MODE_PRIVATE) }
     val dashboard by SqmVpnService.dashboard.collectAsState()
 
-    var downKbps by remember { mutableStateOf("170000") }
-    var upKbps by remember { mutableStateOf("170000") }
-    var overhead by remember { mutableStateOf("44") }
-    var targetMs by remember { mutableStateOf("5") }
-    var intervalMs by remember { mutableStateOf("100") }
-    var selectedMode by remember { mutableStateOf(ShaperMode.CAKE_STYLE) }
+    var downKbps by remember { mutableStateOf(prefs.getString("down_kbps", "150000") ?: "150000") }
+    var upKbps by remember { mutableStateOf(prefs.getString("up_kbps", "150000") ?: "150000") }
+    var overhead by remember { mutableStateOf(prefs.getString("overhead", "0") ?: "0") }
+    var targetMs by remember { mutableStateOf(prefs.getString("target_ms", "3") ?: "3") }
+    var intervalMs by remember { mutableStateOf(prefs.getString("interval_ms", "50") ?: "50") }
+    var selectedMode by remember {
+        val saved = prefs.getString("mode", ShaperMode.FQ_CODEL.name) ?: ShaperMode.FQ_CODEL.name
+        mutableStateOf(runCatching { ShaperMode.valueOf(saved) }.getOrDefault(ShaperMode.FQ_CODEL))
+    }
 
-    fun launchService() {
+    fun saveAndLaunchService() {
+        val d = downKbps.toIntOrNull() ?: 150000
+        val u = upKbps.toIntOrNull() ?: 150000
+        val oh = overhead.toIntOrNull() ?: 0
+        val tgt = targetMs.toIntOrNull() ?: 3
+        val intv = intervalMs.toIntOrNull() ?: 50
+
+        prefs.edit()
+            .putString("down_kbps", d.toString())
+            .putString("up_kbps", u.toString())
+            .putString("overhead", oh.toString())
+            .putString("target_ms", tgt.toString())
+            .putString("interval_ms", intv.toString())
+            .putString("mode", selectedMode.name)
+            .apply()
+
         val intent = Intent(context, SqmVpnService::class.java).apply {
             action = SqmVpnService.ACTION_START
-            putExtra(SqmVpnService.EXTRA_DOWN_KBPS, downKbps.toIntOrNull() ?: 170000)
-            putExtra(SqmVpnService.EXTRA_UP_KBPS, upKbps.toIntOrNull() ?: 170000)
-            putExtra(SqmVpnService.EXTRA_OVERHEAD, overhead.toIntOrNull() ?: 44)
-            putExtra(SqmVpnService.EXTRA_TARGET_MS, targetMs.toIntOrNull() ?: 5)
-            putExtra(SqmVpnService.EXTRA_INTERVAL_MS, intervalMs.toIntOrNull() ?: 100)
+            putExtra(SqmVpnService.EXTRA_DOWN_KBPS, d)
+            putExtra(SqmVpnService.EXTRA_UP_KBPS, u)
+            putExtra(SqmVpnService.EXTRA_OVERHEAD, oh)
+            putExtra(SqmVpnService.EXTRA_TARGET_MS, tgt)
+            putExtra(SqmVpnService.EXTRA_INTERVAL_MS, intv)
             putExtra(SqmVpnService.EXTRA_MODE, selectedMode.name)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -70,7 +90,7 @@ fun SqmNoRootScreen() {
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            launchService()
+            saveAndLaunchService()
         }
     }
 
@@ -81,7 +101,7 @@ fun SqmNoRootScreen() {
         if (prep != null) {
             vpnPermissionLauncher.launch(prep)
         } else {
-            launchService()
+            saveAndLaunchService()
         }
     }
 
@@ -93,9 +113,9 @@ fun SqmNoRootScreen() {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Android SQM / AQM (No Root v1.1)", style = MaterialTheme.typography.headlineSmall)
+        Text("Android SQM / AQM (No Root v1.2)", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Local VpnService with DRR fair queuing, token-bucket shaping, TCP backpressure, and UDP CoDel.",
+            "Low-latency edition: 8-pkt TCP backpressure, 2-pkt burst limit, nanosecond pacing & saved presets.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -167,7 +187,7 @@ fun SqmNoRootScreen() {
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         val prep = VpnService.prepare(context)
-                        if (prep != null) vpnPermissionLauncher.launch(prep) else launchService()
+                        if (prep != null) vpnPermissionLauncher.launch(prep) else saveAndLaunchService()
                     }
                 }
             ) { Text("Start SQM") }
