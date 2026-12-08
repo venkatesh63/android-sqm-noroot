@@ -42,8 +42,8 @@ fun SqmNoRootScreen() {
     val context = LocalContext.current
     val dashboard by SqmVpnService.dashboard.collectAsState()
 
-    var downKbps by remember { mutableStateOf("50000") }
-    var upKbps by remember { mutableStateOf("20000") }
+    var downKbps by remember { mutableStateOf("170000") }
+    var upKbps by remember { mutableStateOf("170000") }
     var overhead by remember { mutableStateOf("44") }
     var targetMs by remember { mutableStateOf("5") }
     var intervalMs by remember { mutableStateOf("100") }
@@ -52,8 +52,8 @@ fun SqmNoRootScreen() {
     fun launchService() {
         val intent = Intent(context, SqmVpnService::class.java).apply {
             action = SqmVpnService.ACTION_START
-            putExtra(SqmVpnService.EXTRA_DOWN_KBPS, downKbps.toIntOrNull() ?: 50000)
-            putExtra(SqmVpnService.EXTRA_UP_KBPS, upKbps.toIntOrNull() ?: 20000)
+            putExtra(SqmVpnService.EXTRA_DOWN_KBPS, downKbps.toIntOrNull() ?: 170000)
+            putExtra(SqmVpnService.EXTRA_UP_KBPS, upKbps.toIntOrNull() ?: 170000)
             putExtra(SqmVpnService.EXTRA_OVERHEAD, overhead.toIntOrNull() ?: 44)
             putExtra(SqmVpnService.EXTRA_TARGET_MS, targetMs.toIntOrNull() ?: 5)
             putExtra(SqmVpnService.EXTRA_INTERVAL_MS, intervalMs.toIntOrNull() ?: 100)
@@ -93,14 +93,13 @@ fun SqmNoRootScreen() {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Android SQM / AQM (No Root)", style = MaterialTheme.typography.headlineSmall)
+        Text("Android SQM / AQM (No Root v1.1)", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Uses local VpnService + userspace FQ-CoDel / CAKE-style flow isolation and token-bucket shaping.",
+            "Local VpnService with DRR fair queuing, token-bucket shaping, TCP backpressure, and UDP CoDel.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Bandwidth Inputs (Set to 85-90% of measured speed)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = downKbps,
@@ -120,7 +119,6 @@ fun SqmNoRootScreen() {
             )
         }
 
-        // Scheduler Mode
         Text("Queue Discipline Mode", style = MaterialTheme.typography.labelLarge)
         ShaperMode.entries.forEach { mode ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +131,6 @@ fun SqmNoRootScreen() {
             }
         }
 
-        // Link Layer & CoDel Tuning
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = overhead,
@@ -161,7 +158,6 @@ fun SqmNoRootScreen() {
             )
         }
 
-        // Start / Stop Buttons
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 modifier = Modifier.weight(1f),
@@ -190,7 +186,6 @@ fun SqmNoRootScreen() {
 
         Text(dashboard.statusMessage, color = MaterialTheme.colorScheme.primary)
 
-        // Live Telemetry Card
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),

@@ -9,8 +9,8 @@ enum class ShaperMode(val label: String) {
 }
 
 data class SqmNoRootConfig(
-    val downloadKbps: Int = 50000,
-    val uploadKbps: Int = 20000,
+    val downloadKbps: Int = 170000,
+    val uploadKbps: Int = 170000,
     val overheadBytes: Int = 44,
     val targetMs: Int = 5,
     val intervalMs: Int = 100,
@@ -27,18 +27,18 @@ data class ShaperStats(
 )
 
 /**
- * Userspace implementation of FQ-CoDel / CAKE-style scheduling:
- * - 5-tuple flow hashing into isolated per-flow queues
- * - Deficit Round Robin (DRR) with sparse-flow boost (new/small flows go first)
- * - CoDel AQM (Controlled Delay) per flow using sojourn time
+ * Userspace FQ-CoDel / CAKE-style scheduler:
+ * - 5-tuple flow isolation with Deficit Round Robin (DRR) & sparse-flow priority
  * - Token Bucket rate limiter with link-layer overhead accounting
+ * - CoDel AQM drops on droppable (UDP) packets; lossless pacing for proxied TCP
+ *   so TCP streams never stall from un-retransmitted local drops.
  */
 class FqCodelShaper<T>(
     private val bandwidthKbps: Int,
     private val overheadBytes: Int,
     targetMs: Int = 5,
     intervalMs: Int = 100,
-    private val maxTotalPackets: Int = 1024
+    private val maxTotalPackets: Int = 2048
 ) {
     private val targetNs: Long = targetMs * 1_000_000L
     private val intervalNs: Long = intervalMs * 1_000_000L
@@ -47,6 +47,7 @@ class FqCodelShaper<T>(
     private data class QueuedItem<T>(
         val payload: T,
         val sizeBytes: Int,
+        val droppable: Boolean,
         val enqueueTimeNs: Long
     )
 
@@ -56,7 +57,6 @@ class FqCodelShaper<T>(
         var isNew: Boolean = true
         var active: Boolean = false
 
-        // CoDel state variables (RFC 8289)
         var firstAboveTimeNs: Long = 0L
         var dropNextNs: Long = 0L
         var count: Int = 0
@@ -69,9 +69,9 @@ class FqCodelShaper<T>(
 
     private var totalQueuedPackets = 0
 
-    // Token bucket state
+    // Token bucket
     private val bytesPerNs: Double = (bandwidthKbps.coerceAtLeast(64) * 1000.0 / 8.0) / 1_000_000_000.0
-    private val maxBurstBytes: Double = (quantum * 4).toDouble()
+    private val maxBurstBytes: Double = (quantum * 8).toDouble()
     private var tokensBytes: Double = maxBurstBytes
     private var lastRefillNs: Long = System.nanoTime()
 
@@ -86,11 +86,15 @@ class FqCodelShaper<T>(
     @Volatile private var lastMeasuredKbps: Long = 0L
 
     @Synchronized
-    fun enqueue(flowHash: Int, item: T, sizeBytes: Int): Boolean {
-        if (totalQueuedPackets >= maxTotalPackets) {
-            // Drop from largest flow (head drop, like fq_codel)
-            val fattest = flows.values.maxByOrNull { it.packets.size }
-            if (fattest != null && fattest.packets.isNotEmpty()) {
+    fun flowQueueSize(flowHash: Int): Int = flows[flowHash]?.packets?.size ?: 0
+
+    @Synchronized
+    fun enqueue(flowHash: Int, item: T, sizeBytes: Int, droppable: Boolean): Boolean {
+        if (droppable && totalQueuedPackets >= maxTotalPackets) {
+            val fattest = flows.values
+                .filter { it.packets.isNotEmpty() && it.packets.peekFirst()?.droppable == true }
+                .maxByOrNull { it.packets.size }
+            if (fattest != null) {
                 fattest.packets.pollFirst()
                 totalQueuedPackets--
                 tailDrops++
@@ -101,7 +105,7 @@ class FqCodelShaper<T>(
         }
 
         val fq = flows.getOrPut(flowHash) { FlowQueue(flowHash) }
-        fq.packets.addLast(QueuedItem(item, sizeBytes, System.nanoTime()))
+        fq.packets.addLast(QueuedItem(item, sizeBytes, droppable, System.nanoTime()))
         totalQueuedPackets++
 
         if (!fq.active) {
@@ -119,8 +123,6 @@ class FqCodelShaper<T>(
 
         val now = System.nanoTime()
         refillTokens(now)
-
-        // Check token bucket before dequeuing
         if (tokensBytes < 0.0) return null
 
         val fq = pickNextFlow() ?: return null
@@ -162,13 +164,13 @@ class FqCodelShaper<T>(
 
     @Synchronized
     fun nextWaitMs(): Long {
-        if (totalQueuedPackets == 0) return 5L
+        if (totalQueuedPackets == 0) return 2L
         val now = System.nanoTime()
         refillTokens(now)
         if (tokensBytes >= 0.0) return 0L
         val neededBytes = -tokensBytes
         val waitNs = (neededBytes / bytesPerNs).toLong()
-        return (waitNs / 1_000_000L).coerceIn(1L, 20L)
+        return (waitNs / 1_000_000L).coerceIn(1L, 10L)
     }
 
     private fun refillTokens(now: Long) {
@@ -193,10 +195,14 @@ class FqCodelShaper<T>(
         return null
     }
 
-    // RFC 8289 CoDel algorithm
     private fun codelDequeue(fq: FlowQueue<T>, now: Long): QueuedItem<T>? {
         var pkt = fq.packets.pollFirst() ?: return null
         totalQueuedPackets--
+
+        // Only drop stateless/droppable packets (UDP); proxied TCP uses backpressure instead
+        if (!pkt.droppable) {
+            return pkt
+        }
 
         var okToDrop = checkSojourn(fq, pkt, now)
         if (fq.dropping) {
@@ -210,6 +216,7 @@ class FqCodelShaper<T>(
                         return null
                     }
                     totalQueuedPackets--
+                    if (!pkt.droppable) return pkt
                     okToDrop = checkSojourn(fq, pkt, now)
                     if (!okToDrop) {
                         fq.dropping = false

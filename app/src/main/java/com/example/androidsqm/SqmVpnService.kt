@@ -20,6 +20,7 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class VpnDashboardState(
@@ -80,6 +81,7 @@ class SqmVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private val running = AtomicBoolean(false)
     private var selector: Selector? = null
+    private val pendingSelectorTasks = ConcurrentLinkedQueue<Runnable>()
 
     private val udpSessions = ConcurrentHashMap<FlowKey, UdpSession>()
     private val tcpSessions = ConcurrentHashMap<FlowKey, TcpSession>()
@@ -98,8 +100,8 @@ class SqmVpnService : VpnService() {
             }
             ACTION_START -> {
                 val cfg = SqmNoRootConfig(
-                    downloadKbps = intent.getIntExtra(EXTRA_DOWN_KBPS, 50000),
-                    uploadKbps = intent.getIntExtra(EXTRA_UP_KBPS, 20000),
+                    downloadKbps = intent.getIntExtra(EXTRA_DOWN_KBPS, 170000),
+                    uploadKbps = intent.getIntExtra(EXTRA_UP_KBPS, 170000),
                     overheadBytes = intent.getIntExtra(EXTRA_OVERHEAD, 44),
                     targetMs = intent.getIntExtra(EXTRA_TARGET_MS, 5),
                     intervalMs = intent.getIntExtra(EXTRA_INTERVAL_MS, 100),
@@ -121,6 +123,11 @@ class SqmVpnService : VpnService() {
     override fun onRevoke() {
         stopVpn()
         super.onRevoke()
+    }
+
+    private fun postToSelector(task: Runnable) {
+        pendingSelectorTasks.add(task)
+        selector?.wakeup()
     }
 
     private fun startVpn(cfg: SqmNoRootConfig) {
@@ -180,6 +187,7 @@ class SqmVpnService : VpnService() {
 
     private fun stopVpn() {
         running.set(false)
+        pendingSelectorTasks.clear()
         runCatching { selector?.wakeup() }
         runCatching { selector?.close() }
         selector = null
@@ -239,14 +247,16 @@ class SqmVpnService : VpnService() {
             ch.configureBlocking(false)
             ch.connect(InetSocketAddress(ip.dstInetAddress(), dstPort))
             val s = UdpSession(key, ch)
-            selector?.let { sel ->
-                sel.wakeup()
-                runCatching { ch.register(sel, SelectionKey.OP_READ, s) }
+            postToSelector {
+                selector?.let { sel ->
+                    runCatching { ch.register(sel, SelectionKey.OP_READ, s) }
+                }
             }
             s
         }
         session.lastActiveMs = System.currentTimeMillis()
-        uploadShaper.enqueue(key.hashCode(), UploadAction.SendUdp(session, payload), ip.totalLength)
+        // UDP is stateless -> CoDel droppable = true
+        uploadShaper.enqueue(key.hashCode(), UploadAction.SendUdp(session, payload), ip.totalLength, droppable = true)
     }
 
     private fun handleOutgoingTcp(ip: PacketUtils.Ip4Header, pkt: ByteArray) {
@@ -274,6 +284,7 @@ class SqmVpnService : VpnService() {
                 val ch = SocketChannel.open()
                 protect(ch.socket())
                 ch.configureBlocking(false)
+                ch.socket().tcpNoDelay = true
                 val initialSeq = (System.nanoTime() and 0x7FFFFFFFL)
                 val session = TcpSession(
                     key = key,
@@ -283,10 +294,11 @@ class SqmVpnService : VpnService() {
                 )
                 tcpSessions[key] = session
                 val connectedNow = ch.connect(InetSocketAddress(ip.dstInetAddress(), dstPort))
-                selector?.let { sel ->
-                    sel.wakeup()
-                    val ops = if (connectedNow) SelectionKey.OP_READ else SelectionKey.OP_CONNECT
-                    ch.register(sel, ops, session)
+                postToSelector {
+                    selector?.let { sel ->
+                        val ops = if (connectedNow) SelectionKey.OP_READ else SelectionKey.OP_CONNECT
+                        runCatching { ch.register(sel, ops, session) }
+                    }
                 }
                 if (connectedNow) {
                     onTcpConnected(session)
@@ -318,11 +330,15 @@ class SqmVpnService : VpnService() {
         }
 
         if (payloadLen > 0 && session.connected) {
-            val payload = pkt.copyOfRange(payloadOffset, payloadOffset + payloadLen)
-            session.clientNextSeq = (seqNum + payloadLen) and 0xFFFFFFFFL
-            uploadShaper.enqueue(key.hashCode(), UploadAction.SendTcp(session, payload), ip.totalLength)
+            // Ignore duplicate/retransmitted segments already ACKed
+            val diff = ((seqNum - session.clientNextSeq) and 0xFFFFFFFFL)
+            if (diff == 0L) {
+                val payload = pkt.copyOfRange(payloadOffset, payloadOffset + payloadLen)
+                session.clientNextSeq = (seqNum + payloadLen) and 0xFFFFFFFFL
+                // Proxied TCP -> droppable = false (shaped via DRR + token bucket)
+                uploadShaper.enqueue(key.hashCode(), UploadAction.SendTcp(session, payload), ip.totalLength, droppable = false)
+            }
 
-            // Acknowledge receipt to local stack
             val ackPkt = PacketUtils.buildTcpPacket(
                 key.dstIp, key.dstPort, key.srcIp, key.srcPort,
                 session.mySeq, session.clientNextSeq,
@@ -339,7 +355,8 @@ class SqmVpnService : VpnService() {
             session.key.dstIp, session.key.dstPort,
             session.key.srcIp, session.key.srcPort,
             session.mySeq, session.clientNextSeq,
-            PacketUtils.TCP_SYN or PacketUtils.TCP_ACK
+            PacketUtils.TCP_SYN or PacketUtils.TCP_ACK,
+            mssOption = 1360
         )
         session.mySeq = (session.mySeq + 1L) and 0xFFFFFFFFL
         writeToTun(synAck)
@@ -350,13 +367,19 @@ class SqmVpnService : VpnService() {
     }
 
     private fun networkSelectorLoop() {
-        val readBuf = ByteBuffer.allocate(1400)
+        val readBuf = ByteBuffer.allocate(1360)
         var lastCleanup = System.currentTimeMillis()
 
         while (running.get()) {
             val sel = selector ?: break
             try {
-                sel.select(25)
+                // Drain pending channel registrations on the selector thread (thread-safe!)
+                while (true) {
+                    val task = pendingSelectorTasks.poll() ?: break
+                    runCatching { task.run() }
+                }
+
+                sel.select(15)
                 val iter = sel.selectedKeys().iterator()
                 while (iter.hasNext()) {
                     val selKey = iter.next()
@@ -378,7 +401,7 @@ class SqmVpnService : VpnService() {
                                     attachment.key.srcIp, attachment.key.srcPort,
                                     data, n
                                 )
-                                downloadShaper.enqueue(attachment.key.hashCode(), resp, resp.size)
+                                downloadShaper.enqueue(attachment.key.hashCode(), resp, resp.size, droppable = true)
                             }
                         }
                         is TcpSession -> {
@@ -388,9 +411,20 @@ class SqmVpnService : VpnService() {
                                     selKey.interestOps(SelectionKey.OP_READ)
                                     onTcpConnected(attachment)
                                 } else {
+                                    val rst = PacketUtils.buildTcpPacket(
+                                        attachment.key.dstIp, attachment.key.dstPort,
+                                        attachment.key.srcIp, attachment.key.srcPort,
+                                        0L, attachment.clientNextSeq,
+                                        PacketUtils.TCP_RST or PacketUtils.TCP_ACK
+                                    )
+                                    writeToTun(rst)
                                     closeTcpSession(attachment.key)
                                 }
                             } else if (selKey.isReadable) {
+                                // Apply backpressure if this TCP flow already has 32+ queued packets
+                                if (downloadShaper.flowQueueSize(attachment.key.hashCode()) >= 32) {
+                                    continue
+                                }
                                 readBuf.clear()
                                 val n = runCatching { attachment.channel.read(readBuf) }.getOrDefault(-1)
                                 if (n > 0) {
@@ -407,7 +441,8 @@ class SqmVpnService : VpnService() {
                                         payloadLen = n
                                     )
                                     attachment.mySeq = (attachment.mySeq + n) and 0xFFFFFFFFL
-                                    downloadShaper.enqueue(attachment.key.hashCode(), resp, resp.size)
+                                    // Proxied TCP -> droppable = false
+                                    downloadShaper.enqueue(attachment.key.hashCode(), resp, resp.size, droppable = false)
                                 } else if (n < 0) {
                                     val fin = PacketUtils.buildTcpPacket(
                                         attachment.key.dstIp, attachment.key.dstPort,
@@ -423,7 +458,6 @@ class SqmVpnService : VpnService() {
                     }
                 }
 
-                // Periodically reap idle sessions
                 val now = System.currentTimeMillis()
                 if (now - lastCleanup > 15_000L) {
                     lastCleanup = now
@@ -456,8 +490,13 @@ class SqmVpnService : VpnService() {
                     }
                     is UploadAction.SendTcp -> runCatching {
                         val buf = ByteBuffer.wrap(action.payload)
-                        while (buf.hasRemaining() && running.get()) {
-                            action.session.channel.write(buf)
+                        var retries = 0
+                        while (buf.hasRemaining() && running.get() && retries < 200) {
+                            val written = action.session.channel.write(buf)
+                            if (written == 0) {
+                                retries++
+                                Thread.sleep(1)
+                            }
                         }
                     }
                 }

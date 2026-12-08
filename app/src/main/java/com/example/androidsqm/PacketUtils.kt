@@ -56,19 +56,17 @@ object PacketUtils {
         val totalLen = 20 + 8 + payloadLen
         val pkt = ByteArray(totalLen)
 
-        // IPv4 Header
         pkt[0] = 0x45
         pkt[1] = 0x00
         writeU16(pkt, 2, totalLen)
         writeU16(pkt, 4, (System.nanoTime() and 0xFFFF).toInt())
-        writeU16(pkt, 6, 0x4000) // Don't Fragment
-        pkt[8] = 64 // TTL
+        writeU16(pkt, 6, 0x4000)
+        pkt[8] = 64
         pkt[9] = PROTO_UDP.toByte()
         writeI32(pkt, 12, srcIp)
         writeI32(pkt, 16, dstIp)
         writeU16(pkt, 10, ipChecksum(pkt, 0, 20))
 
-        // UDP Header
         writeU16(pkt, 20, srcPort)
         writeU16(pkt, 22, dstPort)
         writeU16(pkt, 24, 8 + payloadLen)
@@ -87,13 +85,14 @@ object PacketUtils {
         ackNum: Long,
         flags: Int,
         windowSize: Int = 65535,
+        mssOption: Int? = null,
         payload: ByteArray? = null,
         payloadLen: Int = payload?.size ?: 0
     ): ByteArray {
-        val totalLen = 20 + 20 + payloadLen
+        val tcpHeaderLen = if (mssOption != null) 24 else 20
+        val totalLen = 20 + tcpHeaderLen + payloadLen
         val pkt = ByteArray(totalLen)
 
-        // IPv4 Header
         pkt[0] = 0x45
         pkt[1] = 0x00
         writeU16(pkt, 2, totalLen)
@@ -105,21 +104,26 @@ object PacketUtils {
         writeI32(pkt, 16, dstIp)
         writeU16(pkt, 10, ipChecksum(pkt, 0, 20))
 
-        // TCP Header (20 bytes)
         writeU16(pkt, 20, srcPort)
         writeU16(pkt, 22, dstPort)
         writeI32(pkt, 24, seqNum.toInt())
         writeI32(pkt, 28, ackNum.toInt())
-        pkt[32] = 0x50 // Data offset = 5 (20 bytes)
+        pkt[32] = ((tcpHeaderLen / 4) shl 4).toByte()
         pkt[33] = (flags and 0xFF).toByte()
         writeU16(pkt, 34, windowSize.coerceIn(0, 65535))
         writeU16(pkt, 36, 0)
         writeU16(pkt, 38, 0)
 
-        if (payload != null && payloadLen > 0) {
-            System.arraycopy(payload, 0, pkt, 40, payloadLen)
+        if (mssOption != null) {
+            pkt[40] = 0x02 // Kind: MSS
+            pkt[41] = 0x04 // Length: 4
+            writeU16(pkt, 42, mssOption)
         }
-        writeU16(pkt, 36, transportChecksum(srcIp, dstIp, PROTO_TCP, pkt, 20, 20 + payloadLen))
+
+        if (payload != null && payloadLen > 0) {
+            System.arraycopy(payload, 0, pkt, 20 + tcpHeaderLen, payloadLen)
+        }
+        writeU16(pkt, 36, transportChecksum(srcIp, dstIp, PROTO_TCP, pkt, 20, tcpHeaderLen + payloadLen))
 
         return pkt
     }
