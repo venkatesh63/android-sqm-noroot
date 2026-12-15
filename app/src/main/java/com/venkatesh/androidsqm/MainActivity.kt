@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etUploadMbps: EditText
     private lateinit var etTargetMs: EditText
     private lateinit var chkGamePriority: CheckBox
+    private lateinit var chkCustomDns: CheckBox
     private lateinit var tvFooter: TextView
 
     private var peakDl = 0.0
@@ -120,13 +121,13 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "AndroidSQM"
+            text = "AndroidSQM v2"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F8FAFC"))
         })
         titleCol.addView(TextView(this).apply {
-            text = "No-Root FQ-CoDel + Game Priority Shaper"
+            text = "No-Root FQ-CoDel + Reliable TCP/UDP Shaper"
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
         })
@@ -182,7 +183,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(10) }
         }
         val (latCard, latV, latS) = createMetricCard("QUEUE SOJOURN", "0.0 ms", "DL 0.0 | UL 0.0 ms", "#FBBF24")
-        val (drpCard, drpV, drpS) = createMetricCard("CONGESTION", "0 drops", "Priority: 0 | Flows: 0", "#F43F5E")
+        val (drpCard, drpV, drpS) = createMetricCard("SESSIONS / DROPS", "0 TCP / 0 UDP", "Drops: 0 | Prio: 0", "#F43F5E")
         tvLatencyValue = latV; tvLatencySub = latS
         tvDropsValue = drpV; tvDropsSub = drpS
 
@@ -194,7 +195,7 @@ class MainActivity : AppCompatActivity() {
         graphView = ThroughputGraphView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(175)
+                dp(170)
             ).apply { topMargin = dp(14) }
         }
         root.addView(graphView)
@@ -250,6 +251,14 @@ class MainActivity : AppCompatActivity() {
         }
         cfgCard.addView(chkGamePriority)
 
+        chkCustomDns = CheckBox(this).apply {
+            text = "Override DNS with 1.1.1.1 / 8.8.8.8 (Off = ISP/Wi-Fi DNS)"
+            isChecked = false
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 12f
+        }
+        cfgCard.addView(chkCustomDns)
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -301,7 +310,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(cfgCard)
 
         tvFooter = TextView(this).apply {
-            text = "100% On-Device Local VpnService — No external servers, no root needed."
+            text = "100% On-Device Local VpnService — IPv6 pass-through enabled."
             textSize = 11.5f
             setTextColor(Color.parseColor("#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(
@@ -339,7 +348,7 @@ class MainActivity : AppCompatActivity() {
         }
         val tvVal = TextView(this).apply {
             text = initialValue
-            textSize = 18f
+            textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F8FAFC"))
         }
@@ -391,7 +400,8 @@ class MainActivity : AppCompatActivity() {
             uploadMbps = ul,
             targetMs = tg,
             intervalMs = 100.0,
-            gamePriority = chkGamePriority.isChecked
+            gamePriority = chkGamePriority.isChecked,
+            customDns = chkCustomDns.isChecked
         )
     }
 
@@ -401,6 +411,7 @@ class MainActivity : AppCompatActivity() {
         etUploadMbps.setText(String.format(Locale.US, "%.1f", cfg.uploadMbps))
         etTargetMs.setText(String.format(Locale.US, "%.1f", cfg.targetMs))
         chkGamePriority.isChecked = cfg.gamePriority
+        chkCustomDns.isChecked = cfg.customDns
     }
 
     private fun toggleSqm() {
@@ -409,7 +420,7 @@ class MainActivity : AppCompatActivity() {
                 action = SqmVpnService.ACTION_STOP
             }
             startService(stopIntent)
-            tvFooter.text = "SQM stopped."
+            tvFooter.text = "SQM stopped. Traffic flowing directly."
         } else {
             val cfg = readConfigFromUi()
             SqmConfig.save(this, cfg)
@@ -430,7 +441,7 @@ class MainActivity : AppCompatActivity() {
             action = SqmVpnService.ACTION_START
         }
         ContextCompat.startForegroundService(this, startIntent)
-        tvFooter.text = "Active — Shaping device traffic with FQ-CoDel."
+        tvFooter.text = "Active — Reliable TCP/UDP + FQ-CoDel shaping."
     }
 
     private fun applyLiveSettings() {
@@ -478,8 +489,8 @@ class MainActivity : AppCompatActivity() {
         tvLatencyValue.text = String.format(Locale.US, "%.1f ms", maxSojourn)
         tvLatencySub.text = String.format(Locale.US, "DL %.1f | UL %.1f ms", t.downloadSojournMs, t.uploadSojournMs)
 
-        tvDropsValue.text = String.format(Locale.US, "%,d drops", t.totalDropped)
-        tvDropsSub.text = String.format(Locale.US, "Prio: %,d | Flows: %d", t.priorityPackets, t.activeFlows)
+        tvDropsValue.text = String.format(Locale.US, "%d TCP / %d UDP", t.tcpSessions, t.udpSessions)
+        tvDropsSub.text = String.format(Locale.US, "Drops: %,d | Prio: %,d", t.totalDropped, t.priorityPackets)
 
         graphView.pushSample(t.downloadMbps, t.uploadMbps)
     }

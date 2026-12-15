@@ -14,6 +14,7 @@ class ScheduledFrame(
     val flowHash: Int,
     val byteLength: Int,
     val isPriority: Boolean,
+    val allowDrop: Boolean,
     val enqueueNs: Long,
     val action: () -> Unit
 )
@@ -30,6 +31,11 @@ private class FlowBucket {
     var dropNextNs: Long = 0L
 }
 
+/**
+ * RFC 8290 FQ-CoDel + Interactive/Game Priority + Token Bucket Shaper.
+ * Reliable TCP stream frames set allowDrop = false so pacing & TCP backpressure throttle smoothly
+ * without corrupting proxy streams; UDP/QUIC datagrams set allowDrop = true for active CoDel drops.
+ */
 class FqCodelShaper(
     private val isIngress: Boolean,
     initialMbps: Double,
@@ -42,9 +48,9 @@ class FqCodelShaper(
         private const val BUCKET_MASK = BUCKET_COUNT - 1
         private const val QUANTUM_BYTES = 1500
         private const val MTU_BYTES = 1500
-        private const val MAX_GLOBAL_PACKETS = 1024
-        private const val MAX_GLOBAL_BYTES = 1536 * 1024
-        private const val MAX_PRIORITY_QUEUE = 256
+        private const val MAX_GLOBAL_PACKETS = 2048
+        private const val MAX_GLOBAL_BYTES = 3 * 1024 * 1024
+        private const val MAX_PRIORITY_QUEUE = 512
     }
 
     private val lock = ReentrantLock()
@@ -91,18 +97,22 @@ class FqCodelShaper(
 
     private fun maxBurstBytes(): Double {
         val rate = rateBytesPerSec
-        return if (isIngress) max(MTU_BYTES * 3.0, rate * 0.0015)
-        else max(MTU_BYTES * 4.0, rate * 0.0025)
+        return if (isIngress) max(MTU_BYTES * 3.0, rate * 0.002)
+        else max(MTU_BYTES * 4.0, rate * 0.003)
     }
 
-    fun canAcceptIngress(): Boolean = totalBytes.get() < MAX_GLOBAL_BYTES
-
-    fun enqueue(flowHash: Int, byteLength: Int, isInteractive: Boolean, action: () -> Unit): Boolean {
+    fun enqueue(
+        flowHash: Int,
+        byteLength: Int,
+        isInteractive: Boolean,
+        allowDrop: Boolean,
+        action: () -> Unit
+    ): Boolean {
         if (!running || byteLength <= 0) return false
 
         val now = System.nanoTime()
         val usePriority = gamePriorityEnabled && isInteractive
-        val frame = ScheduledFrame(flowHash xor hashSeed, byteLength, usePriority, now, action)
+        val frame = ScheduledFrame(flowHash xor hashSeed, byteLength, usePriority, allowDrop, now, action)
 
         lock.withLock {
             if (!running) return false
@@ -116,8 +126,8 @@ class FqCodelShaper(
                 return true
             }
 
-            if (totalPackets.get() >= MAX_GLOBAL_PACKETS || totalBytes.get() >= MAX_GLOBAL_BYTES) {
-                if (!dropFromFattestFlowLocked()) {
+            if (allowDrop && (totalPackets.get() >= MAX_GLOBAL_PACKETS || totalBytes.get() >= MAX_GLOBAL_BYTES)) {
+                if (!dropFromFattestDroppableFlowLocked()) {
                     packetsDropped.incrementAndGet()
                     return false
                 }
@@ -249,12 +259,16 @@ class FqCodelShaper(
         }
 
         var okToDrop = evaluateSojourn(flow, frame, now, curTargetNs, curIntervalNs)
+        if (!frame.allowDrop) {
+            // Reliable TCP proxy frames use socket backpressure instead of mid-stream drops
+            return frame
+        }
 
         if (flow.dropping) {
             if (!okToDrop) {
                 flow.dropping = false
             } else {
-                while (now >= flow.dropNextNs && flow.dropping) {
+                while (now >= flow.dropNextNs && flow.dropping && frame != null && frame.allowDrop) {
                     packetsDropped.incrementAndGet()
                     frame = popFromFlowLocked(flow)
                     if (frame == null) {
@@ -322,10 +336,12 @@ class FqCodelShaper(
         return frame
     }
 
-    private fun dropFromFattestFlowLocked(): Boolean {
+    private fun dropFromFattestDroppableFlowLocked(): Boolean {
         var fattestIdx = -1
         var maxBytes = -1
         for (i in 0 until BUCKET_COUNT) {
+            val head = buckets[i].queue.peekFirst() ?: continue
+            if (!head.allowDrop) continue
             val b = buckets[i].byteCount
             if (b > maxBytes) {
                 maxBytes = b

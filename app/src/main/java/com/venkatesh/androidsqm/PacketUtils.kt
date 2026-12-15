@@ -34,6 +34,11 @@ object PacketUtils {
         ((buf[18].toInt() and 0xFF) shl 8) or
         (buf[19].toInt() and 0xFF)
 
+    fun isMulticastOrBroadcast(ip: Int): Boolean {
+        val firstOctet = (ip ushr 24) and 0xFF
+        return firstOctet >= 224 || ip == -1
+    }
+
     fun ipIntToBytes(ip: Int): ByteArray = byteArrayOf(
         ((ip ushr 24) and 0xFF).toByte(),
         ((ip ushr 16) and 0xFF).toByte(),

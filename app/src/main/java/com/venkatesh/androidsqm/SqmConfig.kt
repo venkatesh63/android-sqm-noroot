@@ -7,7 +7,8 @@ data class SqmConfig(
     val uploadMbps: Double = 90.0,
     val targetMs: Double = 3.0,
     val intervalMs: Double = 100.0,
-    val gamePriority: Boolean = true
+    val gamePriority: Boolean = true,
+    val customDns: Boolean = false
 ) {
     companion object {
         private const val PREFS = "android_sqm_prefs"
@@ -19,7 +20,8 @@ data class SqmConfig(
                 uploadMbps = p.getFloat("ul_mbps", 90.0f).toDouble(),
                 targetMs = p.getFloat("target_ms", 3.0f).toDouble(),
                 intervalMs = 100.0,
-                gamePriority = p.getBoolean("game_prio", true)
+                gamePriority = p.getBoolean("game_prio", true),
+                customDns = p.getBoolean("custom_dns", false)
             )
         }
 
@@ -30,6 +32,7 @@ data class SqmConfig(
                 .putFloat("ul_mbps", cfg.uploadMbps.toFloat())
                 .putFloat("target_ms", cfg.targetMs.toFloat())
                 .putBoolean("game_prio", cfg.gamePriority)
+                .putBoolean("custom_dns", cfg.customDns)
                 .apply()
         }
     }
@@ -46,5 +49,6 @@ data class SqmTelemetry(
     val activeFlows: Int = 0,
     val totalDropped: Long = 0L,
     val priorityPackets: Long = 0L,
-    val statusText: String = "Stopped — Tap Start SQM to shape device traffic"
+    val tcpSessions: Int = 0,
+    val udpSessions: Int = 0
 )
