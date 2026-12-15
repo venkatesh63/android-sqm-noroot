@@ -63,23 +63,21 @@ object PacketUtils {
         val pkt = ByteArray(totalLen)
         val bb = ByteBuffer.wrap(pkt)
 
-        // IPv4 Header
         bb.put(0x45.toByte())
         bb.put(0x00.toByte())
         bb.putShort(totalLen.toShort())
         bb.putShort(0.toShort())
-        bb.putShort(0x4000.toShort()) // DF
+        bb.putShort(0x4000.toShort())
         bb.put(64.toByte())
         bb.put(PROTO_UDP.toByte())
-        bb.putShort(0.toShort()) // checksum placeholder
+        bb.putShort(0.toShort())
         bb.putInt(srcIp)
         bb.putInt(dstIp)
 
-        // UDP Header
         bb.putShort(srcPort.toShort())
         bb.putShort(dstPort.toShort())
         bb.putShort((8 + payloadLen).toShort())
-        bb.putShort(0.toShort()) // checksum placeholder
+        bb.putShort(0.toShort())
 
         if (payloadLen > 0) {
             System.arraycopy(payload, payloadOffset, pkt, 28, payloadLen)
@@ -117,7 +115,6 @@ object PacketUtils {
         val pkt = ByteArray(totalLen)
         val bb = ByteBuffer.wrap(pkt)
 
-        // IPv4 Header
         bb.put(0x45.toByte())
         bb.put(0x00.toByte())
         bb.putShort(totalLen.toShort())
@@ -129,7 +126,6 @@ object PacketUtils {
         bb.putInt(srcIp)
         bb.putInt(dstIp)
 
-        // TCP Header
         bb.putShort(srcPort.toShort())
         bb.putShort(dstPort.toShort())
         bb.putInt(seqNum.toInt())
@@ -138,12 +134,12 @@ object PacketUtils {
         bb.put(dataOffsetByte)
         bb.put(flags.toByte())
         bb.putShort(windowSize.coerceIn(0, 65535).toShort())
-        bb.putShort(0.toShort()) // checksum placeholder
-        bb.putShort(0.toShort()) // urgent pointer
+        bb.putShort(0.toShort())
+        bb.putShort(0.toShort())
 
         if (mssOption != null) {
-            bb.put(0x02.toByte()) // Kind = MSS
-            bb.put(0x04.toByte()) // Length = 4
+            bb.put(0x02.toByte())
+            bb.put(0x04.toByte())
             bb.putShort(mssOption.toShort())
         }
 

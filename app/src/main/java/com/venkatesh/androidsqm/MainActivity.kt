@@ -110,7 +110,6 @@ class MainActivity : AppCompatActivity() {
         }
         scroll.addView(root)
 
-        // --- Header ---
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -144,7 +143,6 @@ class MainActivity : AppCompatActivity() {
         header.addView(badgeStatus)
         root.addView(header)
 
-        // --- Primary Start/Stop Button ---
         btnToggle = Button(this).apply {
             text = "Start SQM"
             textSize = 15f
@@ -159,7 +157,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnToggle)
 
-        // --- Telemetry Row 1 (Download / Upload) ---
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -177,7 +174,6 @@ class MainActivity : AppCompatActivity() {
         row1.addView(ulCard)
         root.addView(row1)
 
-        // --- Telemetry Row 2 (Sojourn / Congestion) ---
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -195,7 +191,6 @@ class MainActivity : AppCompatActivity() {
         row2.addView(drpCard)
         root.addView(row2)
 
-        // --- Real-Time Rolling Graph ---
         graphView = ThroughputGraphView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -204,7 +199,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(graphView)
 
-        // --- Configuration Card ---
         val cfgCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = makeCardBg("#1E293B", 16)
@@ -256,7 +250,6 @@ class MainActivity : AppCompatActivity() {
         }
         cfgCard.addView(chkGamePriority)
 
-        // Presets + Apply Live Row
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -307,7 +300,6 @@ class MainActivity : AppCompatActivity() {
         cfgCard.addView(btnRow)
         root.addView(cfgCard)
 
-        // --- Footer Status ---
         tvFooter = TextView(this).apply {
             text = "100% On-Device Local VpnService — No external servers, no root needed."
             textSize = 11.5f

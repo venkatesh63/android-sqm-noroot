@@ -17,7 +17,7 @@ class ThroughputGraphView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    private val capacity = 120 // 30 seconds at 250ms tick
+    private val capacity = 120
     private val dlHistory = DoubleArray(capacity)
     private val ulHistory = DoubleArray(capacity)
     private var writeIndex = 0
@@ -87,7 +87,6 @@ class ThroughputGraphView @JvmOverloads constructor(
             canvas.drawText("${labelVal.toInt()}M", 18f, y + 9f, textPaint)
         }
 
-        // Legend
         dotPaint.color = Color.parseColor("#10B981")
         canvas.drawCircle(padLeft + 8f, 30f, 9f, dotPaint)
         canvas.drawText("Download", padLeft + 26f, 39f, textPaint)

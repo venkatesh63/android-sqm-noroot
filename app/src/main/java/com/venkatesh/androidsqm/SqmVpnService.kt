@@ -19,7 +19,6 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.random.Random
 
@@ -120,7 +119,6 @@ class SqmVpnService : VpnService() {
 
     private val udpSessions = ConcurrentHashMap<FlowKey, UdpSession>()
     private val tcpSessions = ConcurrentHashMap<FlowKey, TcpSession>()
-    private val priorityCounter = AtomicLong(0L)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -255,11 +253,10 @@ class SqmVpnService : VpnService() {
         val payloadLen = (udpLen - 8).coerceIn(0, len - payloadOffset)
 
         val key = FlowKey(PacketUtils.PROTO_UDP, srcIp, srcPort, dstIp, dstPort)
-        // DNS (53) and small game/VoIP datagrams (< 220 B, e.g. Clash Royale) get interactive priority
         val isInteractive = dstPort == 53 || payloadLen <= 220
 
-        val session = udpSessions.computeIfAbsent(key) {
-            createUdpSession(key, isInteractive)
+        val session = udpSessions[key] ?: createUdpSession(key, isInteractive)?.also {
+            udpSessions[key] = it
         } ?: return
 
         session.lastActiveMs = System.currentTimeMillis()
@@ -306,7 +303,6 @@ class SqmVpnService : VpnService() {
         val srcPort = PacketUtils.getUShort(buf, ihl)
         val dstPort = PacketUtils.getUShort(buf, ihl + 2)
         val seq = PacketUtils.getUInt(buf, ihl + 4)
-        val ack = PacketUtils.getUInt(buf, ihl + 8)
         val dataOffset = ((buf[ihl + 12].toInt() ushr 4) and 0x0F) * 4
         val flags = buf[ihl + 13].toInt() and 0xFF
         val payloadOffset = ihl + dataOffset
@@ -321,7 +317,6 @@ class SqmVpnService : VpnService() {
 
         if ((flags and PacketUtils.TCP_SYN) != 0 && (flags and PacketUtils.TCP_ACK) == 0) {
             closeTcpSession(key, sendRst = false)
-            // Game control connections (Clash Royale TCP 9339) and small interactive flows get priority
             val isInteractive = dstPort == 9339 || dstPort == 53
             createTcpSession(key, seq, isInteractive)
             return
@@ -353,7 +348,6 @@ class SqmVpnService : VpnService() {
                 val copy = ByteArray(payloadLen)
                 System.arraycopy(buf, payloadOffset, copy, 0, payloadLen)
 
-                // Acknowledge receipt to local Android TCP stack immediately
                 val ackPkt = PacketUtils.buildIpv4TcpPacket(
                     srcIp = key.dstIp,
                     srcPort = key.dstPort,
@@ -381,7 +375,6 @@ class SqmVpnService : VpnService() {
                     }
                 }
             } else {
-                // Duplicate/out-of-order segment: send duplicate ACK
                 val dupAck = PacketUtils.buildIpv4TcpPacket(
                     srcIp = key.dstIp,
                     srcPort = key.dstPort,
@@ -549,7 +542,6 @@ class SqmVpnService : VpnService() {
             }
 
             if (sk.isReadable) {
-                // Backpressure: if ingress FQ-CoDel queue is full, pause reading briefly so TCP throttles smoothly
                 if (ingressShaper?.canAcceptIngress() == false) {
                     Thread.sleep(2L)
                     return

@@ -22,18 +22,14 @@ private class FlowBucket {
     val queue = ArrayDeque<ScheduledFrame>()
     var byteCount: Int = 0
     var deficit: Int = 0
-    var state: Int = 0 // 0 = Inactive, 1 = New, 2 = Old
+    var state: Int = 0
 
-    // RFC 8289 CoDel state
     var dropping: Boolean = false
     var dropCount: Int = 0
     var firstAboveTimeNs: Long = 0L
     var dropNextNs: Long = 0L
 }
 
-/**
- * RFC 8290 FQ-CoDel + Interactive/Game Priority Lane + Deficit Token Bucket Shaper.
- */
 class FqCodelShaper(
     private val isIngress: Boolean,
     initialMbps: Double,
@@ -47,7 +43,7 @@ class FqCodelShaper(
         private const val QUANTUM_BYTES = 1500
         private const val MTU_BYTES = 1500
         private const val MAX_GLOBAL_PACKETS = 1024
-        private const val MAX_GLOBAL_BYTES = 1536 * 1024 // 1.5 MB buffer ceiling
+        private const val MAX_GLOBAL_BYTES = 1536 * 1024
         private const val MAX_PRIORITY_QUEUE = 256
     }
 
@@ -95,7 +91,6 @@ class FqCodelShaper(
 
     private fun maxBurstBytes(): Double {
         val rate = rateBytesPerSec
-        // Tight 1.5ms burst cap on download keeps upstream ISP/Wi-Fi queues shallow
         return if (isIngress) max(MTU_BYTES * 3.0, rate * 0.0015)
         else max(MTU_BYTES * 4.0, rate * 0.0025)
     }
@@ -180,14 +175,13 @@ class FqCodelShaper(
             }
 
             val frame = dequeueNext(now) ?: continue
-            val wireBytes = frame.byteLength + 18 // Ethernet/Wi-Fi framing overhead
+            val wireBytes = frame.byteLength + 18
             tokens -= wireBytes
 
             try {
                 frame.action()
                 bytesSent.addAndGet(wireBytes.toLong())
             } catch (_: Throwable) {
-                // Socket closed mid-flight
             }
         }
 
@@ -199,7 +193,6 @@ class FqCodelShaper(
         val curIntervalNs = intervalNs
 
         lock.withLock {
-            // 1. Drain interactive / gaming / DNS / ACK priority queue first (still metered by token bucket)
             if (priorityQueue.isNotEmpty()) {
                 val frame = priorityQueue.removeFirst()
                 totalPackets.decrementAndGet()
@@ -208,7 +201,6 @@ class FqCodelShaper(
                 return frame
             }
 
-            // 2. Standard RFC 8290 DRR + CoDel across 1,024 flow buckets
             while (newFlows.isNotEmpty() || oldFlows.isNotEmpty()) {
                 val isNew = newFlows.isNotEmpty()
                 val activeList = if (isNew) newFlows else oldFlows
