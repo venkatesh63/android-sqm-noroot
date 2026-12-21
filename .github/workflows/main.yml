@@ -1,1 +1,95 @@
+name: Build ACT CAKE Manager (Windows & Android)
 
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Scaffold Flutter Android project
+        run: |
+          flutter create --platforms=android --project-name act_cake_manager build_app
+          cp app_src/main.dart build_app/lib/main.dart
+          python3 - << 'EOF'
+          p = "build_app/android/app/src/main/AndroidManifest.xml"
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          perm = '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+          if "android.permission.INTERNET" not in s:
+              s = s.replace("<application", perm + "    <application", 1)
+          s = s.replace('android:label="act_cake_manager"', 'android:label="ACT CAKE Manager"')
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(s)
+          EOF
+          cd build_app
+          flutter pub add dartssh2
+
+      - name: Analyze & Build Release APK
+        working-directory: build_app
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter build apk --release
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: build_app/build/app/outputs/flutter-apk/app-release.apk
+          archive: false
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows EXE Bundle
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Scaffold Flutter Windows project
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --project-name act_cake_manager build_app
+          Copy-Item app_src\main.dart build_app\lib\main.dart -Force
+          Set-Location build_app
+          flutter pub add dartssh2
+
+      - name: Build Windows Release
+        shell: pwsh
+        working-directory: build_app
+        run: |
+          flutter build windows --release
+
+      - name: Upload Windows Release Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: act-cake-manager-windows-x64
+          path: build_app/build/windows/x64/runner/Release/
+          if-no-files-found: error
