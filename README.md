@@ -1,14 +1,18 @@
-# AndroidSQM v2.0 (No-Root FQ-CoDel Bufferbloat Shaper)
+# ACT OpenWrt + CAKE Manager (Windows & Android)
 
-On-device **FQ-CoDel (RFC 8290) + Interactive/Game Priority + Flow-Controlled TCP/UDP Engine** for Android 8.0+ without root access, powered by Android's local `VpnService`.
+Cross-platform Flutter SSH controller pre-configured for ACT Fibernet on OpenWrt with SQM CAKE:
 
-## What Was Fixed in v2.0
-- **Reliable Flow-Controlled TCP Engine:** Never drops in-flight TCP stream bytes; uses RFC-compliant receive-window tracking, `OP_READ`/`OP_WRITE` backpressure, half-close `FIN` support, and retransmission so Chrome, YouTube, Play Store, Private DNS, and games stay fast and never stall.
-- **Full-Size UDP Buffer (64 KB):** Prevents truncation of QUIC (HTTP/3) and large DNS packets.
-- **IPv6 & Carrier Compatibility:** Calls `allowFamily(AF_INET6)` and `setMetered(false)` and inherits your Wi-Fi/carrier DNS servers by default so IPv6-primary networks (e.g., Jio/Airtel 5G) never lose internet.
-- **Lock-Free Selector Queue:** Eliminates `Selector` thread deadlocks and stalls.
+- **Shaper limits:** 95%–97% of provisioned upload/download speed (defaults to 96%)
+- **Queue discipline:** `cake` with `piece_of_cake.qos`
+- **Advanced options:** `nat rtt 100ms`, overhead `18` (IPoE), plus quick chips for `26` (PPPoE) and `44` (safe default)
+- **Flow offloading:** Forces both Software (`flow_offloading=0`) and Hardware (`flow_offloading_hw=0`) flow offloading OFF
 
-## Build APK on GitHub Actions
-1. Replace your repo files with the contents of this archive and push to `main`.
-2. Open the **Actions** tab and wait for **Build AndroidSQM (.apk)** to finish.
-3. Download **`AndroidSQM-no-root-apk`**, unzip, and install `app-debug.apk`.
+## How to Build in GitHub Actions
+
+1. Extract this ZIP archive.
+2. Upload all extracted contents (`app_src/`, `.github/`, `README.md`, `.gitignore`) to your GitHub repository on the `main` branch.
+   - Verify that `.github/workflows/build-apps.yml` appears in your repository (some file managers hide dot-folders when selecting files).
+3. Open the **Actions** tab in GitHub. Both **Build Android APK** and **Build Windows EXE Bundle** will start automatically (or click **Run workflow** manually).
+4. Once complete, scroll to **Artifacts** on the workflow run page:
+   - **Android:** Download `app-release.apk` and install on Android.
+   - **Windows:** Download `act-cake-manager-windows-x64`, extract it, and run `act_cake_manager.exe` (keep the DLLs and `data` folder beside the `.exe`).
